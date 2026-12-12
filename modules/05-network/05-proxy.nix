@@ -3,7 +3,7 @@
   displayname = "Reverse proxy";
   icon = "network-workgroup-symbolic";
   order = 50;
-  description = "Caddy virtual hosts generated from enabled services using the Network domain";
+  description = "Caddy virtual hosts for enabled services and additional subdomains";
   category = "05-Network";
 */
 
@@ -27,6 +27,9 @@
 
         # @option widget = "switch"; label = "Open firewall"; group = "Proxy"; description = "Open HTTP and HTTPS in the firewall.";
         ojuny.proxy.openFirewall = true;
+
+        # @option widget = "table-list"; label = "Additional subdomains"; columns = [ "subdomain" "ip" "port" ]; columnTypes = [ "str" "str" "str" ]; firstValueEditable = true; addLabel = "Add subdomain"; group = "Additional subdomains"; description = "Proxy <subdomain>.<server-hostname>.<top-level-domain> to http://<ip>:<port>. The record points at this server and is reachable from the LAN only.";
+        ojuny.proxy.extraHosts = [ ];
       };
     };
 }

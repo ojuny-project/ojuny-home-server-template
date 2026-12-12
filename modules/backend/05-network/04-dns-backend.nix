@@ -7,6 +7,13 @@
       cfg = config.ojuny.dns;
       services = lib.filterAttrs (_: service: service.enable && service.dns.enable) config.ojuny.services;
       address = if cfg.address != "" then cfg.address else config.ojuny.network.address;
+      proxy = config.ojuny.proxy or { };
+      # Extra proxy subdomains resolve to this server, not to their upstream.
+      proxyHosts = lib.optionals (proxy.enable or false) (
+        map (
+          entry: "/${entry.subdomain}.${config.networking.hostName}.${config.ojuny.domain}/${address}"
+        ) (lib.filter (entry: entry.subdomain != "") (proxy.extraHosts or [ ]))
+      );
       upstreams =
         if config.ojuny.pihole.enable then
           [ "127.0.0.1#${toString config.ojuny.pihole.dnsPort}" ]
@@ -46,7 +53,8 @@
               [ "/${config.networking.hostName}.${config.ojuny.domain}/${address}" ]
               ++ lib.mapAttrsToList (
                 _: service: "/${service.hostName}.${config.networking.hostName}.${config.ojuny.domain}/${address}"
-              ) services;
+              ) services
+              ++ proxyHosts;
           };
         };
 

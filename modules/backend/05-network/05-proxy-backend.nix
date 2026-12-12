@@ -23,16 +23,19 @@
       # localOnly protects the internal HTTP vhost. A service with a publicHost
       # is reachable through the public TLS vhost even when its internal vhost
       # stays LAN-only.
+      localOnlyConfig =
+        target: ''
+          @ojuny_local remote_ip ${lib.concatStringsSep " " cfg.localCidrs}
+          handle @ojuny_local {
+            reverse_proxy ${target}
+          }
+          respond 403
+        '';
+
       proxyConfig =
         service: internal:
         if service.proxy.localOnly && internal then
-          ''
-            @ojuny_local remote_ip ${lib.concatStringsSep " " cfg.localCidrs}
-            handle @ojuny_local {
-              reverse_proxy ${upstream service}
-            }
-            respond 403
-          ''
+          localOnlyConfig (upstream service)
         else
           "reverse_proxy ${upstream service}";
 
@@ -46,6 +49,42 @@
           extraConfig = proxyConfig service true;
         }
       ) services;
+
+      serverDomain = "${config.networking.hostName}.${config.ojuny.domain}";
+
+      # Rows left completely empty by the table editor are ignored.
+      extraHosts = lib.filter (
+        entry: entry.subdomain != "" || entry.ip != "" || entry.port != ""
+      ) cfg.extraHosts;
+
+      extraHostUpstream =
+        entry:
+        let
+          host =
+            if lib.hasInfix ":" entry.ip && !lib.hasPrefix "[" entry.ip then
+              "[${entry.ip}]"
+            else
+              entry.ip;
+        in
+        "http://${host}:${entry.port}";
+
+      extraHostName = entry: "${entry.subdomain}.${serverDomain}";
+
+      extraVhosts = builtins.listToAttrs (
+        map (
+          entry:
+          let
+            host = extraHostName entry;
+          in
+          lib.nameValuePair host {
+            hostName = "http://${host}";
+            listenAddresses = [ ":80" ];
+            extraConfig = localOnlyConfig (extraHostUpstream entry);
+          }
+        ) extraHosts
+      );
+
+      proxiedHostNames = map internalHost (lib.attrValues services) ++ map extraHostName extraHosts;
 
       publicServices = lib.filterAttrs (
         _: service: service.publicHost != null && service.publicHost != ""
@@ -70,7 +109,7 @@
         };
       };
 
-      virtualHosts = internalVhosts // publicVhosts // rootRedirect;
+      virtualHosts = internalVhosts // publicVhosts // extraVhosts // rootRedirect;
     in
     {
       options.ojuny.proxy = {
@@ -111,9 +150,64 @@
           default = true;
           description = "Open HTTP and HTTPS in the firewall.";
         };
+
+        extraHosts = lib.mkOption {
+          type = lib.types.listOf (
+            lib.types.submodule {
+              options = {
+                subdomain = lib.mkOption {
+                  type = lib.types.str;
+                  default = "";
+                  description = "Subdomain label.";
+                };
+
+                ip = lib.mkOption {
+                  type = lib.types.str;
+                  default = "";
+                  description = "Target IPv4 or IPv6 address.";
+                };
+
+                port = lib.mkOption {
+                  type = lib.types.str;
+                  default = "";
+                  description = "Target TCP port.";
+                };
+              };
+            }
+          );
+          default = [ ];
+          description = "Additional subdomains proxied to a fixed upstream. The FQDN, upstream URL, LAN restriction and DNS record are derived.";
+        };
       };
 
       config = {
+        assertions =
+          map (entry: {
+            assertion =
+              builtins.match "[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?" entry.subdomain != null
+              && entry.ip != ""
+              && !lib.hasInfix "/" entry.ip
+              && !lib.hasInfix " " entry.ip
+              && (
+                let
+                  digits = builtins.match "[0-9]+" entry.port;
+                in
+                digits != null
+                && lib.toInt entry.port >= 1
+                && lib.toInt entry.port <= 65535
+              );
+            message = "Additional subdomains need a valid subdomain, an IP address and a port between 1 and 65535.";
+          }) extraHosts
+          ++ [
+            {
+              assertion = lib.length (lib.unique proxiedHostNames) == lib.length proxiedHostNames;
+              message = "Additional subdomains must not duplicate a service hostname or each other.";
+            }
+            {
+              assertion = cfg.enable || extraHosts == [ ];
+              message = "Additional subdomains require the reverse proxy to be enabled.";
+            }
+          ];
         services.caddy = lib.mkIf cfg.enable {
           enable = true;
           email = lib.mkIf (cfg.acmeEmail != "") cfg.acmeEmail;
